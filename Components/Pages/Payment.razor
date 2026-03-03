@@ -1,0 +1,299 @@
+@page "/cart/payment"
+@rendermode InteractiveServer
+
+<PageTitle>Payment</PageTitle>
+
+<h1>Payment</h1>
+
+@if (_paymentCompleted)
+{
+    <div class="alert alert-success" role="alert">
+        Payment confirmed successfully. Id: @_paymentId
+    </div>
+    <button class="btn btn-primary" @onclick="BackToStore">Back to store</button>
+}
+else if (_qrCodeGenerated)
+{
+    <div class="row">
+        <div class="col-md-8">
+            <h3>Scan the QR Code to Pay</h3>
+
+            @if (!string.IsNullOrEmpty(_qrCodeBase64))
+            {
+                <div class="text-center mb-3">
+                    <img src="data:image/png;base64,@_qrCodeBase64" alt="PIX QR Code" class="img-fluid" style="max-width: 300px;" />
+                </div>
+            }
+
+            @if (!string.IsNullOrEmpty(_brCode))
+            {
+                <div class="mb-3">
+                    <label class="form-label"><strong>PIX Code (Copy & Paste):</strong></label>
+                    <div class="input-group">
+                        <input type="text" class="form-control" value="@_brCode" readonly />
+                        <button class="btn btn-outline-secondary" @onclick="CopyBrCode">Copy</button>
+                    </div>
+                </div>
+            }
+
+            <div class="alert alert-info">
+                <strong>Amount:</strong> @_qrCodeAmount.ToString("C")<br />
+                @if (_expiresAt.HasValue)
+                {
+                    <strong>Expires at:</strong> @_expiresAt.Value.LocalDateTime.ToString("g")
+                }
+            </div>
+
+            @if (!string.IsNullOrEmpty(_errorMessage))
+            {
+                <div class="alert alert-warning">@_errorMessage</div>
+            }
+
+            <button class="btn btn-primary" @onclick="CheckPaymentStatus" disabled="@_checkingStatus">
+                @(_checkingStatus ? "Checking..." : "Check Payment Status")
+            </button>
+            <button class="btn btn-outline-secondary ms-2" @onclick="BackToCart">Cancel</button>
+        </div>
+
+        <div class="col-md-4">
+            <h4>Order Summary</h4>
+            <ul class="list-group mb-3">
+                @foreach (var item in CartService.CartItems)
+                {
+                    <li class="list-group-item d-flex justify-content-between align-items-center">
+                        <span>@item.Name x @item.Quantity</span>
+                        <strong>@item.TotalPrice.ToString("C")</strong>
+                    </li>
+                }
+            </ul>
+            <p><strong>Items:</strong> @_summary.ItemQuantity</p>
+            <p><strong>Total:</strong> @_summary.TotalAmount.ToString("C")</p>
+        </div>
+    </div>
+}
+else
+{
+    <p>Review your order before paying.</p>
+
+    <ul class="list-group mb-3">
+        @foreach (var item in CartService.CartItems)
+        {
+            <li class="list-group-item d-flex justify-content-between align-items-center">
+                <span>@item.Name x @item.Quantity</span>
+                <strong>@item.TotalPrice.ToString("C")</strong>
+            </li>
+        }
+    </ul>
+
+    <p><strong>Items:</strong> @_summary.ItemQuantity</p>
+    <p><strong>Total:</strong> @_summary.TotalAmount.ToString("C")</p>
+
+    @if (!string.IsNullOrEmpty(_errorMessage))
+    {
+        <div class="alert alert-danger">@_errorMessage</div>
+    }
+
+    <button class="btn btn-success" @onclick="GenerateQrCode" disabled="@_generatingQrCode">
+        @(_generatingQrCode ? "Generating..." : "Generate PIX QR Code")
+    </button>
+    <button class="btn btn-outline-secondary ms-2" @onclick="BackToCart">Back to cart</button>
+}
+
+<hr />
+
+<h3>Transaction history</h3>
+
+@if (_history.Count == 0)
+{
+    <p>No transactions yet.</p>
+}
+else
+{
+    <div class="table-responsive">
+        <table class="table table-sm align-middle">
+            <thead>
+                <tr>
+                    <th>Id</th>
+                    <th>Status</th>
+                    <th>Total</th>
+                    <th>Created</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var purchase in _history.OrderByDescending(item => item.CreatedAt))
+                {
+                    <tr>
+                        <td>@purchase.Id</td>
+                        <td>@purchase.Status</td>
+                        <td>@purchase.TotalAmount.ToString("C")</td>
+                        <td>@purchase.CreatedAt.ToLocalTime().ToString("g")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@code {
+    private static readonly EntityId<User> DemoUserId = new(Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"));
+    private static readonly User DemoUser = new(
+        DemoUserId,
+        "Demo User",
+        new Email("demo@example.com"));
+
+    [Inject]
+    private CartService CartService { get; set; } = default!;
+
+    [Inject]
+    private PaymentService PaymentService { get; set; } = default!;
+
+    [Inject]
+    private NavigationManager NavigationManager { get; set; } = default!;
+
+    [Inject]
+    private IJSRuntime JSRuntime { get; set; } = default!;
+
+    private PaymentSummary _summary;
+    private bool _paymentCompleted;
+    private string? _paymentId;
+    private bool _qrCodeGenerated;
+    private string? _brCode;
+    private string? _qrCodeBase64;
+    private decimal _qrCodeAmount;
+    private DateTimeOffset? _expiresAt;
+    private bool _generatingQrCode;
+    private bool _checkingStatus;
+    private string? _errorMessage;
+    private IReadOnlyList<Purchase> _history = [];
+    private bool _isInitialized;
+
+    protected override void OnInitialized()
+    {
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (!firstRender || _isInitialized || !RendererInfo.IsInteractive)
+        {
+            return;
+        }
+
+        _isInitialized = true;
+
+        if (!CartService.CanAccessPayment)
+        {
+            NavigationManager.NavigateTo("/cart", forceLoad: false);
+            return;
+        }
+
+        _summary = PaymentService.BuildSummary(CartService.CartItems);
+        RefreshHistory();
+        StateHasChanged();
+    }
+
+    private async Task GenerateQrCode()
+    {
+        _generatingQrCode = true;
+        _errorMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await PaymentService.GeneratePixQrCodeAsync(
+                CartService.CartItems,
+                DemoUser);
+
+            if (result is Result<PaymentQrCodeResult>.Success success)
+            {
+                _paymentId = success.Value.Id;
+                _brCode = success.Value.BrCode;
+                _qrCodeBase64 = success.Value.BrCodeBase64;
+                _qrCodeAmount = success.Value.Amount;
+                _expiresAt = success.Value.ExpiresAt;
+                _qrCodeGenerated = true;
+                RefreshHistory();
+            }
+            else if (result is Result<PaymentQrCodeResult>.Failure failure)
+            {
+                _errorMessage = failure.Error.Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Error generating QR code: {ex.Message}";
+        }
+        finally
+        {
+            _generatingQrCode = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task CheckPaymentStatus()
+    {
+        if (string.IsNullOrEmpty(_paymentId))
+        {
+            return;
+        }
+
+        _checkingStatus = true;
+        _errorMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await PaymentService.CheckPaymentStatusAsync(_paymentId);
+
+            if (result is Result<PixQrCodeStatusData>.Success success)
+            {
+                if (success.Value.Status.Equals("PAID", StringComparison.OrdinalIgnoreCase))
+                {
+                    _paymentCompleted = true;
+                    CartService.ClearCartList();
+                    CartService.RevokeCheckoutAccess();
+                    RefreshHistory();
+                }
+                else
+                {
+                    _errorMessage = $"Payment status: {success.Value.Status}";
+                }
+            }
+            else if (result is Result<PixQrCodeStatusData>.Failure failure)
+            {
+                _errorMessage = failure.Error.Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = $"Error checking status: {ex.Message}";
+        }
+        finally
+        {
+            _checkingStatus = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task CopyBrCode()
+    {
+        if (!string.IsNullOrEmpty(_brCode))
+        {
+            await JSRuntime.InvokeVoidAsync("navigator.clipboard.writeText", _brCode);
+        }
+    }
+
+    private void RefreshHistory()
+    {
+        _history = PaymentService.GetTransactionHistory(DemoUser.Id.Value);
+    }
+
+    private void BackToCart()
+    {
+        NavigationManager.NavigateTo("/cart");
+    }
+
+    private void BackToStore()
+    {
+        NavigationManager.NavigateTo("/store");
+    }
+}

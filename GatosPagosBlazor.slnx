@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="GatosPagosBlazor.csproj"/>
+  <Folder Name="/AbacatePaySdk/">
+    <Project Path="AbacatePaySdk/AbacatePayMapping/AbacatePayMapping.csproj"/>
+    <Project Path="AbacatePaySdk/AbacatePay.Sdk.AspNetCore/AbacatePay.Sdk.AspNetCore.csproj"/>
+  </Folder>
+</Solution>
